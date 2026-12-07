@@ -28,7 +28,8 @@ const ID_VERIFICA = 'verifica';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const nuovoId = () => Math.random().toString(36).slice(2, 10).padEnd(8, '0');
-const ridisegna = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+// lascia disegnare la pagina prima di un lavoro lungo; in una scheda nascosta i fotogrammi non arrivano, quindi al massimo 50 ms
+const ridisegna = () => new Promise(r => { let fatto = false; const via = () => { if (!fatto) { fatto = true; setTimeout(r, 0); } }; requestAnimationFrame(via); setTimeout(via, 50); });
 const GIORNI = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 const due = n => String(n).padStart(2, '0');
 function isoLocale(d = new Date()) {
