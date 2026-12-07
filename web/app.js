@@ -1,13 +1,24 @@
 "use strict";
 /*
   Pyccolo: quaderno Python nel browser (stile Colab/Jupyter), file .ipynb.
-  Python gira su questo dispositivo con Pyodide, servito dallo stesso sito.
-  Due modalità: "/" libera, "/verifica" con nome, cognome, classe e fila e registro nel file.
+  Python gira su questo dispositivo con Pyodide: si scarica una volta da jsDelivr (o da questo
+  sito, se jsDelivr non si raggiunge) e poi resta nel browser grazie a sw.js.
+  Due modalità: "/" libera, con più quaderni aperti; "/verifica" con nome, cognome, classe e fila
+  e registro nel file.
 */
-const VERSIONE = '1.0.0';
-const PYODIDE = '/pyodide/0.29.5/';
-const LIMITE_SECONDI = 30;
+const VERSIONE = '1.1.0';
+const V_PYODIDE = '0.29.5';
+const FONTI_CDN = [`https://cdn.jsdelivr.net/pyodide/v${V_PYODIDE}/full/`, `https://fastly.jsdelivr.net/pyodide/v${V_PYODIDE}/full/`];
+const PYODIDE_SITO = `/pyodide/${V_PYODIDE}/`;
 const VERIFICA = document.documentElement.dataset.modo === 'verifica';
+const MAX_SCHEDE = 12;
+
+/* impostazioni (come in Algory: restano in questo browser) */
+const IMP = Object.assign({ tema: 'auto', codice: 'normale', larghezza: 'normale', fonte: 'auto', aiuti: true, limite: 30 },
+  (() => { try { return JSON.parse(localStorage.getItem('pyccolo:impostazioni') || '{}') || {}; } catch (e) { return {}; } })());
+try { const t = localStorage.getItem('pyccolo:tema'); if (!localStorage.getItem('pyccolo:impostazioni') && (t === 'chiaro' || t === 'scuro')) IMP.tema = t; } catch (e) { }   // scelta fatta con la 1.0
+function salvaImpostazioni() { try { localStorage.setItem('pyccolo:impostazioni', JSON.stringify(IMP)); } catch (e) { } }
+const limiteSecondi = () => VERIFICA ? 30 : (Number(IMP.limite) || 30);
 const CLASSI_VERIFICA = ['3A', '3B'];
 const FILE_VERIFICA = ['A', 'B', 'C', 'D'];
 const ESEMPIO = '/esempi/benvenuto.ipynb';
@@ -61,23 +72,35 @@ const DB = (() => {
 })();
 
 /* ===================== stato ===================== */
+// Ogni quaderno aperto è una scheda; S.celle, S.titolo ecc. sono quelli della scheda sullo schermo.
+function nuovaScheda() {
+  return {
+    id: nuovoId(),
+    titolo: 'Senza titolo',  // nome del file senza .ipynb
+    quaderno: '',            // nome del file aperto
+    celle: [],               // {id, tipo:'code'|'markdown', sorgente, uscite, conta, metadata, modifica}
+    metaOriginale: {},
+    selezionata: null,
+    contatore: 0,
+    sporco: false,
+    ultimoSalvataggio: null,
+    maniglia: null,          // file scelto con "Salva" (Chrome/Edge da computer)
+    scorrimento: 0,
+  };
+}
 const S = {
   attivo: false,           // si può lavorare (in verifica: dopo la finestra iniziale)
   studente: null,          // verifica: {nome, cognome, classe, fila}
-  titolo: 'Senza titolo',  // modalità libera: nome del file senza .ipynb
-  quaderno: '',            // nome del file aperto
-  celle: [],               // {id, tipo:'code'|'markdown', sorgente, uscite, conta, metadata, modifica}
-  metaOriginale: {},
   eventi: [],              // registro (verifica)
-  selezionata: null,
-  contatore: 0,
-  sporco: false,
-  ultimoSalvataggio: null,
-  maniglia: null,          // file scelto con "Salva" (Chrome/Edge da computer)
   py: null, pronto: false,
-  fileCaricati: [],        // file presenti nella cartella di Python
+  fileCaricati: [],        // file presenti nella cartella di Python (comune a tutti i quaderni)
   dati: {},                // file di dati caricati dall'utente: nome -> Uint8Array (per riprenderli)
+  t: null,                 // scheda sullo schermo
 };
+for (const k of ['titolo', 'quaderno', 'celle', 'metaOriginale', 'selezionata', 'contatore', 'sporco', 'ultimoSalvataggio', 'maniglia'])
+  Object.defineProperty(S, k, { get: () => S.t[k], set: v => { S.t[k] = v; }, enumerable: true });
+const SCHEDE = [nuovaScheda()];
+S.t = SCHEDE[0];
 let filePrescelto = null;  // verifica: .ipynb scelto nella finestra iniziale
 
 /* ===================== evidenziazione Python ===================== */
@@ -276,6 +299,7 @@ function disegnaCorpo(c) {
 function disegnaUscite(c) {
   if (c.tipo !== 'code') return;
   const r = elementi.get(c.id);
+  if (!r || !S.celle.includes(c)) return;   // cella di un altro quaderno: si vedrà tornando lì
   r.el.querySelector('.conta').textContent = c.inCorso ? '[*]' : (c.inCoda ? '[ ]' : (c.conta != null ? `[${c.conta}]` : ''));
   r.el.querySelector('.esegui').classList.toggle('in-corso', !!c.inCorso);
   const box = r.el.querySelector('.uscite');
@@ -450,7 +474,7 @@ let ultimoD = 0;
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) { e.preventDefault(); if (S.attivo) salva(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === 'F9') { e.preventDefault(); if (S.attivo) eseguiTutto(); return; }
-  if (e.key === 'Escape' && !$('velo-aiuto').hidden) { $('velo-aiuto').hidden = true; return; }
+  if (e.key === 'Escape' && document.querySelector('.velo.chiudibile:not([hidden])')) { chiudiFinestre(); return; }
   const dentro = e.target.closest && e.target.closest('textarea, input, select');
   if (dentro || !S.attivo || !S.selezionata || document.querySelector('.velo:not([hidden])')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -486,9 +510,15 @@ class _Stato:
 _stato = _Stato()
 _MAX_TESTO = 200000
 
+# ogni quaderno aperto ha le sue variabili
+_spazi = {}
 def _nuovo_ns():
-    _stato.ns = {'__name__': '__main__', '__builtins__': builtins}
-_nuovo_ns()
+    return {'__name__': '__main__', '__builtins__': builtins}
+def _usa(scheda):
+    if scheda not in _spazi:
+        _spazi[scheda] = _nuovo_ns()
+    _stato.ns = _spazi[scheda]
+_usa('')
 
 def _flusso(nome, testo):
     if _stato.uscite is None or not testo:
@@ -600,14 +630,24 @@ _files.upload = _upload; _files.download = _download; _drive.mount = _mount
 _google.colab = _colab; _colab.files = _files; _colab.drive = _drive; _google.__path__ = []; _colab.__path__ = []
 sys.modules.update({'google': _google, 'google.colab': _colab, 'google.colab.files': _files, 'google.colab.drive': _drive})
 
-try:
-    import matplotlib
-    matplotlib.use('agg')
-    import matplotlib.pyplot as _plt
-    _plt.show = lambda *a, **k: _figure_aperte()
-    _plt.rcParams['figure.figsize'] = (7, 4)
-except Exception:
-    pass
+# matplotlib si scarica solo quando serve: appena c'è, i grafici finiscono nella cella
+_mpl_pronto = False
+def _prepara_mpl():
+    global _mpl_pronto
+    if _mpl_pronto:
+        return
+    import importlib.util
+    if importlib.util.find_spec('matplotlib') is None:
+        return
+    _mpl_pronto = True
+    try:
+        import matplotlib
+        matplotlib.use('agg')
+        import matplotlib.pyplot as _plt
+        _plt.show = lambda *a, **k: _figure_aperte()
+        _plt.rcParams['figure.figsize'] = (7, 4)
+    except Exception:
+        pass
 
 class TempoScaduto(KeyboardInterrupt):
     pass
@@ -634,8 +674,10 @@ def _suggerimento(e):
         return 'Testo e numeri mescolati: per convertire si usano int(...), float(...) o str(...).'
     if t == 'AttributeError':
         return 'Questo oggetto non ha quel metodo o attributo: controllare come è scritto.'
+    if t == 'ModuleNotFoundError' and (getattr(e, 'name', '') or '').split('.')[0] in ('torch', 'torchvision', 'tensorflow', 'keras', 'jax'):
+        return 'PyTorch e TensorFlow nel browser non funzionano. Per l\'apprendimento automatico qui c\'è scikit-learn (import sklearn); per PyTorch serve Colab o Python installato sul computer.'
     if t in ('ModuleNotFoundError', 'ImportError'):
-        return 'Questa libreria qui non c\'è: si possono usare pandas, numpy, matplotlib, openpyxl e la libreria standard.'
+        return 'Questa libreria non c\'è. Molte si scaricano da sole con import (numpy, pandas, matplotlib, scipy, sklearn, statsmodels, sympy, networkx...); le altre si installano con %pip install nome in una cella.'
     if t == 'IndexError':
         return 'Posizione fuori dalla lista: si conta da 0 e l\'ultimo è len(lista) - 1.'
     return None
@@ -669,7 +711,9 @@ def _errore(e):
         righe.append('Suggerimento: ' + s)
     return {'output_type': 'error', 'ename': nome, 'evalue': msg, 'traceback': righe}
 
-def _esegui(codice, n, limite):
+def _esegui(codice, n, limite, scheda):
+    _usa(scheda)
+    _prepara_mpl()
     _stato.uscite = []
     _stato.caratteri = 0
     nome = '<cella %s>' % n
@@ -720,46 +764,89 @@ def _esegui(codice, n, limite):
     _stato.uscite = None
     return json.dumps({'uscite': u, 'errore': errore})
 
-def _riavvia():
-    _nuovo_ns()
+def _riavvia(scheda):
+    _spazi[scheda] = _nuovo_ns()
+    _usa(scheda)
     plt = sys.modules.get('matplotlib.pyplot')
     if plt is not None:
         plt.close('all')
 
+def _chiudi(scheda):
+    _spazi.pop(scheda, None)
+
 def _file_presenti():
     return json.dumps(sorted(f for f in os.listdir('.') if os.path.isfile(f)))
+
+def _anteprima_excel(percorso, foglio):
+    import pandas as pd, openpyxl
+    libro = openpyxl.load_workbook(percorso, read_only=True, data_only=True)
+    fogli = libro.sheetnames
+    f = foglio if foglio in fogli else fogli[0]
+    totale = libro[f].max_row
+    libro.close()
+    df = pd.read_excel(percorso, sheet_name=f, nrows=20)
+    righe = [['' if pd.isna(v) else str(v) for v in r] for r in df.itertuples(index=False)]
+    return json.dumps({'fogli': fogli, 'foglio': f, 'colonne': [str(c) for c in df.columns], 'righe': righe,
+                       'totale': max(0, (totale or 1) - 1)})
 `;
 
 let prontoRisolvi;
 const pythonPronto = new Promise(r => prontoRisolvi = r);
+let FONTE = null;   // indirizzo da cui è arrivato Python
+const nomeFonte = f => !f ? 'non ancora scaricato' : f.startsWith('/') ? 'questo sito' : 'jsDelivr';
 function statoPython(testo, classe) {
   $('stato-python').textContent = testo;
   $('chip-python').className = 'chip ' + (classe || '');
 }
 function progresso(p, msg) { $('prog').style.width = p + '%'; if (msg) $('msg-carica').textContent = msg; }
-function caricaScript(url) {
+const attesa = ms => new Promise(r => setTimeout(r, ms));
+function caricaScript(url, ms = 15000) {
   return new Promise((ok, no) => {
-    const s = document.createElement('script'); s.src = url;
-    s.onload = ok; s.onerror = () => { s.remove(); no(new Error('non raggiungibile: ' + url)); };
+    const s = document.createElement('script'); s.src = url; s.crossOrigin = 'anonymous';
+    const t = setTimeout(() => { s.remove(); no(new Error('troppo lento: ' + url)); }, ms);
+    s.onload = () => { clearTimeout(t); ok(); };
+    s.onerror = () => { clearTimeout(t); s.remove(); no(new Error('non raggiungibile: ' + url)); };
     document.head.appendChild(s);
   });
+}
+// sw.js tiene sul dispositivo Python e le librerie già scaricate
+async function registraSW() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  try {
+    await navigator.serviceWorker.register('/sw.js');
+    if (!navigator.serviceWorker.controller)
+      await Promise.race([new Promise(r => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true })), attesa(4000)]);
+  } catch (e) { console.warn('memoria per Python non disponibile', e); }
+}
+// jsDelivr sempre per primo, così il sito non paga il traffico; se l'ultima volta era bloccato,
+// lo si aspetta poco (da quel momento Python resta comunque nella memoria del dispositivo)
+function fontiDaProvare() {
+  if (IMP.fonte === 'sito') return [[PYODIDE_SITO, 20000]];
+  let ok = null; try { ok = localStorage.getItem('pyccolo:fonte-ok'); } catch (e) { }
+  const breve = ok === PYODIDE_SITO;
+  return [[FONTI_CDN[0], breve ? 4000 : 12000], [FONTI_CDN[1], breve ? 3000 : 8000], [PYODIDE_SITO, 20000]];
 }
 async function avviaPython() {
   const t0 = performance.now();
   statoPython('Python: in caricamento', 'lavora');
-  progresso(5, 'Python (1 di 3)… la prima volta ci vuole qualche secondo. Intanto si può già leggere il quaderno.');
-  await caricaScript(PYODIDE + 'pyodide.js');
-  const py = await loadPyodide({ indexURL: PYODIDE, stdout: () => {}, stderr: () => {} });
-  progresso(40, 'pandas (2 di 3)…');
-  await py.loadPackage(['pandas'], { messageCallback: () => {}, errorCallback: console.warn });
-  progresso(70, 'matplotlib per i grafici (3 di 3)…');
-  await py.loadPackage(['matplotlib'], { messageCallback: () => {}, errorCallback: console.warn });
-  progresso(92, 'ultimi preparativi…');
+  progresso(5, 'Python si scarica una volta sola (circa 5 MB) e poi resta su questo dispositivo. Intanto si può già leggere il quaderno.');
+  await registraSW();
+  let py = null, ultimo = null;
+  for (const [f, ms] of fontiDaProvare()) {
+    try {
+      await caricaScript(f + 'pyodide.js', ms);
+      progresso(25);
+      py = await loadPyodide({ indexURL: f, stdout: () => { }, stderr: () => { } });
+      FONTE = f; break;
+    } catch (e) { ultimo = e; console.warn('Python da ' + f + ' non riuscito', e); }
+  }
+  if (!py) throw ultimo || new Error('Python non disponibile');
+  try { localStorage.setItem('pyccolo:fonte-ok', FONTE); } catch (e) { }
+  progresso(90, 'ultimi preparativi…');
   await ridisegna();
   py.runPython(CODICE_PY);
-  py.runPython('import pandas, numpy');
-  py.globals.get('_stato').aiuti = !VERIFICA;
   S.py = py;
+  impostaAiuti();
   for (const [nome, bytes] of Object.entries(S.dati)) py.FS.writeFile(nome, bytes);
   S.pronto = true;
   aggiornaFileDaPython();
@@ -768,7 +855,9 @@ async function avviaPython() {
   statoPython('Python pronto', 'pronto');
   window.PYCCOLO_AVVIO_MS = Math.round(performance.now() - t0);
   prontoRisolvi();
+  precarica(S.t);
 }
+function impostaAiuti() { if (S.py) S.py.globals.get('_stato').aiuti = !VERIFICA && IMP.aiuti !== false; }
 function erroreAvvio(e) {
   console.error(e);
   const a = $('avviso-carica'); a.classList.add('errore'); a.hidden = false;
@@ -777,15 +866,100 @@ function erroreAvvio(e) {
   statoPython('Python non disponibile', 'errore');
 }
 
+/* ===================== librerie: si scaricano quando servono ===================== */
+const OPZ_PACCHETTI = { messageCallback: () => { }, errorCallback: e => console.warn(e) };
+// openpyxl (per read_excel e to_excel) non è in Pyodide: arriva da PyPI, o da questo sito se PyPI non risponde
+const EXTRA = [
+  ['https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl', '5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2'],
+  ['https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl', '7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa'],
+];
+async function sha256(buf) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map(b => b.toString(16).padStart(2, '0')).join(''); }
 let extraInstallati = null;
-function installaExtra() {   // openpyxl per pd.read_excel e to_excel
+function installaExtra() {
   if (!extraInstallati) extraInstallati = (async () => {
-    const elenco = await (await fetch(PYODIDE + 'extra/extra.json')).json();
     const dove = S.py.runPython('import site; site.getsitepackages()[0]');
-    for (const w of elenco) S.py.unpackArchive(await (await fetch(PYODIDE + 'extra/' + w)).arrayBuffer(), 'wheel', { extractDir: dove });
+    for (const [url, impronta] of EXTRA) {
+      const nome = url.split('/').pop();
+      let buf = null;
+      for (const u of [url, PYODIDE_SITO + 'extra/' + nome]) {
+        try { const r = await fetch(u); if (r.ok) { const b = await r.arrayBuffer(); if (await sha256(b) === impronta) { buf = b; break; } } } catch (e) { }
+      }
+      if (!buf) throw new Error('non scaricato: ' + nome);
+      S.py.unpackArchive(buf, 'wheel', { extractDir: dove });
+    }
     S.py.runPython('import importlib; importlib.invalidate_caches()');
   })().catch(e => { extraInstallati = null; console.warn(e); });
   return extraInstallati;
+}
+let lock = null;   // nome usato in import -> pacchetto di Pyodide
+function pacchettoPer(nome) {
+  if (!lock) lock = fetch(FONTE + 'pyodide-lock.json').then(r => r.json()).then(j => {
+    const m = {}; for (const [n, p] of Object.entries(j.packages || {})) for (const i of p.imports || []) m[i] = p.name || n; return m;
+  }).catch(() => ({}));
+  return lock.then(m => m[nome] || null);
+}
+async function caricaLibrerie(src) {
+  if (!S.py || !src.trim()) return;
+  try { await S.py.loadPackagesFromImports(src, OPZ_PACCHETTI); } catch (e) { /* lo dirà Python */ }
+  const extra = [];
+  if (/\.(plot|hist|boxplot)\s*\(|\.plot\.|\bplotting\b/.test(src)) extra.push('matplotlib');   // pandas disegna con matplotlib
+  if (/\.style\b/.test(src)) extra.push('jinja2');
+  if (extra.length) { try { await S.py.loadPackage(extra, OPZ_PACCHETTI); } catch (e) { console.warn(e); } }
+  if (/read_excel|to_excel|ExcelWriter|openpyxl/.test(src)) await installaExtra();
+}
+// all'apertura di un quaderno si scaricano subito le librerie di base che usa (le altre, più pesanti,
+// solo quando si esegue la cella che le importa)
+async function precarica(t) {
+  if (!S.pronto || !t) return;
+  const src = t.celle.filter(c => c.tipo === 'code').map(c => c.sorgente).join('\n');
+  const base = [...new Set([...src.matchAll(/^\s*(?:import|from)\s+(numpy|pandas|matplotlib)\b/gm)].map(m => m[1]))];
+  if (!base.length) return;
+  if (!S.inEsecuzione) statoPython('Python: scarica ' + base.join(', '), 'lavora');
+  try { await S.py.loadPackage(base, OPZ_PACCHETTI); } catch (e) { console.warn(e); }
+  if (/read_excel|to_excel|ExcelWriter|openpyxl/.test(src)) await installaExtra();
+  if (!S.inEsecuzione) statoPython('Python pronto', 'pronto');
+}
+
+/* comandi di Jupyter e Colab: %pip install, !pip install, %matplotlib inline */
+const IGNORATI = /^%*(matplotlib|config|load_ext|reload_ext|autoreload|time|timeit|capture|env|precision)$/;
+function magie(src) {
+  const pip = [], altri = [];
+  const codice = src.split('\n').map(r => {
+    const m = r.match(/^(\s*)([%!])\s*(\S+)(.*)$/);
+    if (!m) return r;
+    const [, rientro, , cmd, resto] = m;
+    if (/^%?(pip3?|conda|mamba)$/.test(cmd)) {
+      const p = resto.trim().split(/\s+/);
+      if (p[0] === 'install') pip.push(...p.slice(1).filter(x => x && !x.startsWith('-')));
+      else altri.push(r.trim());
+    } else if (!IGNORATI.test(cmd)) altri.push(r.trim());
+    return rientro + 'pass';
+  }).join('\n');
+  return { codice, pip, altri };
+}
+const SENZA_BROWSER = /^(torch|torchvision|torchaudio|tensorflow|tensorflow-cpu|tf-nightly|keras|jax|jaxlib)([<>=!~\[].*)?$/i;
+async function pipInstalla(nomi) {
+  const testo = [], errori = [];
+  const no = nomi.filter(n => SENZA_BROWSER.test(n)), si = nomi.filter(n => !SENZA_BROWSER.test(n));
+  if (no.length) errori.push(`${no.join(', ')}: nel browser non funziona (servono programmi compilati per il computer, che Pyodide non ha). Per l'apprendimento automatico qui c'è scikit-learn (import sklearn); per PyTorch e TensorFlow serve Colab o Python installato sul computer.`);
+  if (si.length) {
+    if (FONTE === PYODIDE_SITO) errori.push('%pip qui non è disponibile: Python è stato scaricato da questo sito perché jsDelivr non risponde (per esempio è bloccato dalla rete). Le librerie installabili sono numpy, pandas, matplotlib e openpyxl.');
+    else {
+      try {
+        await S.py.loadPackage('micropip', OPZ_PACCHETTI);
+        const ns = S.py.toPy({ _nomi: si });
+        await S.py.runPythonAsync('import micropip\nawait micropip.install(_nomi)', { globals: ns });
+        ns.destroy();
+        testo.push(`Installato: ${si.join(', ')}\n`);
+      } catch (e) {
+        const m = String(e.message || e).split('\n').filter(x => x.trim()).pop() || String(e);
+        errori.push(/pure Python 3 wheel|Can't find a pure/i.test(m)
+          ? `Non si trova una versione di ${si.join(', ')} che funzioni nel browser: deve essere scritta solo in Python oppure già pronta per Pyodide.\n(${m})`
+          : /fetch|network|Failed to fetch|NetworkError/i.test(m) ? `PyPI (pypi.org) non risponde: senza internet o con la rete che lo blocca non si possono installare librerie nuove.\n(${m})` : m);
+      }
+    }
+  }
+  return { testo: testo.join(''), errore: errori.join('\n\n') };
 }
 
 async function scriviFile(nome, bytes) {
@@ -797,7 +971,7 @@ async function scriviFile(nome, bytes) {
 }
 function disegnaFile() {
   const b = $('file-bar');
-  b.innerHTML = S.fileCaricati.length ? 'File di dati: ' + S.fileCaricati.map(f => `<span class="f">${esc(f)}</span>`).join(' ') : '';
+  b.innerHTML = S.fileCaricati.length ? 'File di dati: ' + S.fileCaricati.map(f => VERIFICA ? `<span class="f">${esc(f)}</span>` : `<button class="f" data-nome="${esc(f)}" title="Vedere il contenuto">${esc(f)}</button>`).join(' ') : '';
 }
 window.pyccoloScarica = nome => {   // files.download() di Colab
   const bytes = S.py.FS.readFile(String(nome));
@@ -806,38 +980,61 @@ window.pyccoloScarica = nome => {   // files.download() di Colab
 
 /* ===================== esecuzione ===================== */
 let coda = Promise.resolve();
-function accoda(id) {
-  const c = cellaDa(id);
+function accoda(id, t = S.t) {
+  const c = t.celle.find(x => x.id === id);
   if (!c || c.tipo !== 'code' || !S.attivo) return coda;
   if (c.inCoda || c.inCorso) return coda;
   c.inCoda = true; disegnaUscite(c);
-  coda = coda.then(() => esegui(c)).catch(e => console.error(e));
+  coda = coda.then(() => esegui(c, t)).catch(e => console.error(e));
   return coda;
 }
-async function esegui(c) {
+async function esegui(c, t) {
   if (!S.pronto) {
     statoPython('Python: in caricamento (la cella partirà da sola)', 'lavora');
     await pythonPronto;
   }
-  if (indice(c.id) < 0) { c.inCoda = false; return; }
+  if (!t.celle.includes(c) || !SCHEDE.includes(t)) { c.inCoda = false; return; }
   if (/files\s*\.\s*upload\s*\(/.test(c.sorgente)) await chiediFileColab();
   c.inCoda = false; c.inCorso = true; c.uscite = []; disegnaUscite(c);
+  S.inEsecuzione = true;
   statoPython('Python: in esecuzione', 'lavora');
   await ridisegna();
-  const n = ++S.contatore;
-  try { await S.py.loadPackagesFromImports(c.sorgente, { messageCallback: () => {} }); } catch (e) { /* lo dirà Python */ }
-  if (/read_excel|to_excel|ExcelWriter|openpyxl/.test(c.sorgente)) await installaExtra();
+  const n = ++t.contatore;
+  const { codice, pip, altri } = magie(c.sorgente);
+  const prima = [];
+  if (altri.length) prima.push({ output_type: 'stream', name: 'stderr', text: altri.map(a => `${a}: qui non c'è un terminale, la riga è stata saltata.\n`).join('') });
+  if (pip.length) {
+    statoPython('Python: installa ' + pip.join(', '), 'lavora');
+    const r = await pipInstalla(pip);
+    if (r.testo) prima.push({ output_type: 'stream', name: 'stdout', text: r.testo });
+    if (r.errore) prima.push({ output_type: 'stream', name: 'stderr', text: r.errore + '\n' });
+    statoPython('Python: in esecuzione', 'lavora');
+  }
+  await caricaLibrerie(codice);
   let ris;
   try {
-    ris = JSON.parse(S.py.globals.get('_esegui')(c.sorgente, n, LIMITE_SECONDI));
+    ris = JSON.parse(S.py.globals.get('_esegui')(codice, n, limiteSecondi(), t.id));
   } catch (e) {
     ris = { errore: true, uscite: [{ output_type: 'error', ename: 'Errore', evalue: String(e), traceback: ['Errore interno: ' + String(e.message || e).slice(0, 2000)] }] };
   }
-  c.inCorso = false; c.conta = n; c.uscite = ris.uscite;
+  // una libreria che c'è in Pyodide ma non era nel codice (per esempio chiesta da pandas): la si scarica
+  const err = ris.uscite.find(o => o.output_type === 'error' && o.ename === 'ModuleNotFoundError');
+  if (err) {
+    const m = String(err.evalue).match(/No module named '([^'.]+)/);
+    const p = m && FONTE && await pacchettoPer(m[1]);
+    if (p) {
+      try {
+        await S.py.loadPackage(p, OPZ_PACCHETTI);
+        ris.uscite.push({ output_type: 'stream', name: 'stdout', text: `\nLa libreria ${p} è stata scaricata adesso: eseguire di nuovo la cella.\n` });
+      } catch (e) { console.warn(e); }
+    }
+  }
+  c.inCorso = false; c.conta = n; c.uscite = prima.concat(ris.uscite);
+  S.inEsecuzione = false;
   disegnaUscite(c);
   statoPython('Python pronto', 'pronto');
   aggiornaFileDaPython();
-  segnaModifica();
+  segnaModifica(t);
   return !ris.errore;
 }
 function aggiornaFileDaPython() {
@@ -862,18 +1059,22 @@ function chiediFileColab() {
   });
 }
 async function eseguiTutto() {
-  for (const c of S.celle) {
+  const t = S.t;
+  for (const c of t.celle) {
     if (c.tipo !== 'code') continue;
-    accoda(c.id);
+    accoda(c.id, t);
     const ok = await coda.then(() => c.uscite && !c.uscite.some(o => o.output_type === 'error'));
-    if (!ok) { seleziona(c.id, false); elementi.get(c.id).el.scrollIntoView({ block: 'center' }); toast('Esecuzione fermata: c\'è un errore in questa cella.'); return; }
+    if (!ok) {
+      if (t === S.t) { seleziona(c.id, false); elementi.get(c.id).el.scrollIntoView({ block: 'center' }); }
+      toast('Esecuzione fermata: c\'è un errore in una cella.'); return;
+    }
   }
 }
 async function riavvia() {
-  const ok = await domanda('Riavviare Python?', 'Tutte le variabili vengono cancellate: dopo bisogna rieseguire le celle dall\'alto. Il testo delle celle resta.', [['Annulla', false], ['Riavvia', true, true]]);
+  const ok = await domanda('Riavviare Python?', `Le variabili ${VERIFICA ? '' : 'di questo quaderno '}vengono cancellate: dopo bisogna rieseguire le celle dall'alto. Il testo delle celle resta.`, [['Annulla', false], ['Riavvia', true, true]]);
   if (!ok) return;
   await pythonPronto;
-  S.py.globals.get('_riavvia')();
+  S.py.globals.get('_riavvia')(S.t.id);
   S.contatore = 0;
   for (const c of S.celle) if (c.tipo === 'code') { c.conta = null; disegnaUscite(c); }
   toast('Python riavviato.');
@@ -911,13 +1112,13 @@ function disegnaRegistro() {
 }
 
 /* ===================== salvataggio ===================== */
-function serializza() {
-  const cells = S.celle.map(c => {
+function serializza(t = S.t) {
+  const cells = t.celle.map(c => {
     const base = { cell_type: c.tipo, id: c.id, metadata: c.metadata || {}, source: righe(c.sorgente) };
     if (c.tipo === 'code') { base.execution_count = c.conta ?? null; base.outputs = c.uscite || []; }
     return base;
   });
-  const metadata = Object.assign({}, S.metaOriginale);
+  const metadata = Object.assign({}, t.metaOriginale);
   metadata.kernelspec = metadata.kernelspec || { display_name: 'Python 3', language: 'python', name: 'python3' };
   metadata.language_info = metadata.language_info || { name: 'python' };
   if (VERIFICA && S.studente) {
@@ -925,7 +1126,7 @@ function serializza() {
     cells.push({ cell_type: 'markdown', id: 'registro', metadata: { registro_verifica: true, editable: false, deletable: false }, source: righe(testoRegistro()) });
     metadata.registro_verifica = {
       studente: { nome: s.nome, cognome: s.cognome, classe: s.classe }, fila: s.fila,
-      quaderno: S.quaderno, origine: ID_VERIFICA, programma: 'Pyccolo ' + VERSIONE, eventi: S.eventi,
+      quaderno: t.quaderno, origine: ID_VERIFICA, programma: 'Pyccolo ' + VERSIONE, eventi: S.eventi,
     };
   }
   return { cells, metadata, nbformat: 4, nbformat_minor: 5 };
@@ -941,47 +1142,61 @@ function scaricaBlob(blob, nome) {
 }
 async function salva() {
   if (!S.attivo) return;
+  const t = S.t;
   const quando = isoLocale();
   if (VERIFICA) S.eventi.push({ tipo: 'salvataggio', quando });
-  const testo = JSON.stringify(serializza(), null, 1) + '\n';
+  const testo = JSON.stringify(serializza(t), null, 1) + '\n';
   const nome = nomeFile();
   let fatto = false, dove = 'nella cartella Download';
-  if (S.maniglia && S.maniglia.name !== nome) S.maniglia = null;   // il nome è cambiato: si richiede dove
+  if (t.maniglia && t.maniglia.name !== nome) t.maniglia = null;   // il nome è cambiato: si richiede dove
   try {
     if (window.showSaveFilePicker) {
-      if (!S.maniglia) {
-        S.maniglia = await window.showSaveFilePicker({
+      if (!t.maniglia) {
+        t.maniglia = await window.showSaveFilePicker({
           suggestedName: nome, startIn: 'downloads',
           types: [{ description: 'Quaderno Jupyter', accept: { 'application/x-ipynb+json': ['.ipynb'] } }],
         });
       }
-      const w = await S.maniglia.createWritable(); await w.write(testo); await w.close();
-      fatto = true; dove = 'in ' + S.maniglia.name;
+      const w = await t.maniglia.createWritable(); await w.write(testo); await w.close();
+      fatto = true; dove = 'in ' + t.maniglia.name;
     }
   } catch (e) {
     if (e && e.name === 'AbortError') { if (VERIFICA) { S.eventi.pop(); disegnaRegistro(); } return; }
     console.warn('Salvataggio con finestra non riuscito, uso il download', e);
-    S.maniglia = null;
+    t.maniglia = null;
   }
   if (!fatto) {
     scaricaBlob(new Blob([testo], { type: 'application/x-ipynb+json' }), nome);
     dove = 'come ' + nome + ' nella cartella Download';
   }
-  S.ultimoSalvataggio = quando; S.sporco = false;
-  $('b-salva').classList.remove('sporco');
-  $('stato-salvataggio').textContent = `Salvato alle ${oraBreve(quando)} ${dove}`;
-  disegnaRegistro(); salvaInLocale();
+  t.ultimoSalvataggio = quando; t.sporco = false;
+  if (t === S.t) {
+    $('b-salva').classList.remove('sporco');
+    $('stato-salvataggio').textContent = `Salvato alle ${oraBreve(quando)} ${dove}`;
+  }
+  disegnaRegistro(); disegnaSchede(); salvaInLocale();
   toast(`Salvato ${dove}.`);
+}
+function mostraStatoSalvataggio() {
+  $('b-salva').classList.toggle('sporco', S.sporco);
+  $('stato-salvataggio').textContent = S.ultimoSalvataggio
+    ? `Ultimo salvataggio alle ${oraBreve(S.ultimoSalvataggio)}${S.sporco ? ' · ci sono modifiche non salvate' : ''}`
+    : 'Non ancora salvato';
 }
 
 /* ===================== salvataggio automatico (solo in questo browser) ===================== */
 const chiavePer = st => `verifica:${st.cognome}|${st.nome}|${st.classe}|${st.fila}`.toLowerCase();
 const chiaveLocale = () => VERIFICA ? (S.studente ? chiavePer(S.studente) : null) : 'libero';
 let timerLocale = null;
-function segnaModifica() {
+function segnaModifica(t = S.t) {
   if (!S.attivo) return;
-  S.sporco = true; $('b-salva').classList.add('sporco');
-  if (S.ultimoSalvataggio) $('stato-salvataggio').textContent = `Ultimo salvataggio alle ${oraBreve(S.ultimoSalvataggio)} · ci sono modifiche non salvate`;
+  const prima = t.sporco;
+  t.sporco = true;
+  if (t === S.t) {
+    $('b-salva').classList.add('sporco');
+    if (t.ultimoSalvataggio) $('stato-salvataggio').textContent = `Ultimo salvataggio alle ${oraBreve(t.ultimoSalvataggio)} · ci sono modifiche non salvate`;
+  }
+  if (!prima) disegnaSchede();
   clearTimeout(timerLocale); timerLocale = setTimeout(salvaInLocale, 800);
 }
 function salvaInLocale() {
@@ -989,7 +1204,11 @@ function salvaInLocale() {
   // i file di dati si tengono solo se non sono troppo grandi (in tutto 20 MB)
   let tot = 0; const dati = {};
   for (const [n, b] of Object.entries(S.dati)) { tot += b.length; if (tot < 20e6) dati[n] = b; }
-  return DB.set(k, { nb: serializza(), titolo: S.titolo, quaderno: S.quaderno, dati, quando: isoLocale(), ultimoSalvataggio: S.ultimoSalvataggio, sporco: S.sporco });
+  if (VERIFICA) return DB.set(k, { nb: serializza(), titolo: S.titolo, quaderno: S.quaderno, dati, quando: isoLocale(), ultimoSalvataggio: S.ultimoSalvataggio, sporco: S.sporco });
+  return DB.set(k, {
+    versione: 2, attiva: S.t.id, dati, quando: isoLocale(),
+    schede: SCHEDE.map(t => ({ id: t.id, nb: serializza(t), titolo: t.titolo, quaderno: t.quaderno, ultimoSalvataggio: t.ultimoSalvataggio, sporco: t.sporco })),
+  });
 }
 window.addEventListener('beforeunload', e => {
   if (S.attivo) salvaInLocale();
@@ -1026,8 +1245,67 @@ function leggiFile(file, comeTesto = true) {
 }
 async function leggiIpynb(f) {
   try { const nb = JSON.parse(await leggiFile(f)); if (!Array.isArray(nb.cells)) throw 0; return nb; }
-  catch (x) { toast('Questo file non è un quaderno .ipynb valido.'); return null; }
+  catch (x) { toast(`${f.name}: non è un quaderno .ipynb valido.`); return null; }
 }
+const chiudiFinestre = () => document.querySelectorAll('.velo.chiudibile').forEach(v => v.hidden = true);
+
+/* ===================== schede (più quaderni aperti, non in verifica) ===================== */
+function disegnaSchede() {
+  if (VERIFICA) return;
+  const n = $('schede'); n.hidden = false;
+  n.innerHTML = SCHEDE.map(t => `<div class="scheda${t === S.t ? ' attiva' : ''}" data-id="${t.id}" title="${esc(t.titolo)}.ipynb${t.sporco ? ' (modifiche non salvate nel file)' : ''}">` +
+    `<button class="nome-scheda" data-az="vai">${esc(t.titolo)}${t.sporco ? '<span class="mod" aria-label="modifiche non salvate"></span>' : ''}</button>` +
+    `<button class="chiudi-scheda" data-az="chiudi" title="Chiudere il quaderno" aria-label="Chiudi ${esc(t.titolo)}">×</button></div>`).join('') +
+    '<button class="nuova-scheda" data-az="nuova" title="Nuovo quaderno" aria-label="Nuovo quaderno">+</button>';
+  const a = n.querySelector('.scheda.attiva'); if (a) a.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function vaiScheda(t) {
+  if (!t || t === S.t) return;
+  S.t.scorrimento = window.scrollY;
+  S.t = t;
+  impostaTitolo(t.titolo);
+  mostraStatoSalvataggio();
+  ridisegnaDaCapo();
+  disegnaSchede();
+  window.scrollTo(0, t.scorrimento || 0);
+  salvaInLocale();
+}
+const quadernoVuoto = t => !t.sporco && t.celle.every(c => !c.sorgente.trim()) && !t.quaderno;
+// apre un quaderno in una scheda nuova (o in quella vuota sullo schermo)
+async function inNuovaScheda(prepara) {
+  const prima = S.t, riusa = quadernoVuoto(prima);
+  if (!riusa && SCHEDE.length >= MAX_SCHEDE) { toast(`Al massimo ${MAX_SCHEDE} quaderni aperti: chiuderne qualcuno.`); return false; }
+  const t = nuovaScheda();
+  prima.scorrimento = window.scrollY;
+  S.t = t;
+  try { await prepara(); }
+  catch (e) { S.t = prima; impostaTitolo(prima.titolo); toast(e.message || String(e)); return false; }
+  if (riusa) { SCHEDE[SCHEDE.indexOf(prima)] = t; if (S.py) S.py.globals.get('_chiudi')(prima.id); }
+  else SCHEDE.push(t);
+  dopoApertura(); disegnaSchede(); salvaInLocale(); precarica(t);
+  return true;
+}
+async function chiudiScheda(t) {
+  if (t.sporco) {
+    const ok = await domanda('Chiudere il quaderno?', `<b>${esc(t.titolo)}</b> ha modifiche che non sono state salvate nel file .ipynb: chiudendolo si perdono.`, [['Annulla', false], ['Chiudi', true, true]]);
+    if (!ok) return;
+  }
+  const i = SCHEDE.indexOf(t); if (i < 0) return;
+  SCHEDE.splice(i, 1);
+  if (S.py) S.py.globals.get('_chiudi')(t.id);
+  if (!SCHEDE.length) { const n = nuovaScheda(); n.celle = [nuovaCella('code', '')]; SCHEDE.push(n); }
+  if (t === S.t) vaiScheda(SCHEDE[Math.min(i, SCHEDE.length - 1)]);
+  else { disegnaSchede(); salvaInLocale(); }
+}
+$('schede').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.az === 'nuova') return nuovo();
+  const t = SCHEDE.find(x => x.id === b.closest('.scheda').dataset.id);
+  if (b.dataset.az === 'chiudi') chiudiScheda(t); else vaiScheda(t);
+});
+$('schede').addEventListener('auxclick', e => {   // clic con la rotellina: chiude
+  const s = e.target.closest('.scheda'); if (e.button === 1 && s) { e.preventDefault(); chiudiScheda(SCHEDE.find(x => x.id === s.dataset.id)); }
+});
 
 /* ===================== aprire e creare quaderni ===================== */
 function abilita() {
@@ -1043,8 +1321,7 @@ function impostaTitolo(t) {
 const allargaTitolo = () => { $('nome-file').size = Math.max(6, Math.min(40, $('nome-file').value.length + 1)); };
 function dopoApertura() {
   S.maniglia = null; S.sporco = false; S.ultimoSalvataggio = null;
-  $('b-salva').classList.remove('sporco');
-  $('stato-salvataggio').textContent = 'Non ancora salvato';
+  mostraStatoSalvataggio();
   ridisegnaDaCapo();
   const primaCodice = S.celle.find(c => c.tipo === 'code');
   if (primaCodice) { S.selezionata = primaCodice.id; aggiornaSelezione(); }
@@ -1052,67 +1329,73 @@ function dopoApertura() {
 }
 async function apriFile(f) {
   const nb = await leggiIpynb(f); if (!nb) return;
+  if (!VERIFICA) return inNuovaScheda(() => { caricaNotebook(nb, f.name); impostaTitolo(senzaEstensione(f.name)); });
   const ok = await domanda('Aprire questo file?', `Il quaderno sullo schermo viene sostituito da <b>${esc(f.name)}</b>.${S.sporco ? '<br><br><b>Attenzione:</b> ci sono modifiche non salvate.' : ''}`, [['Annulla', false], ['Apri', true, true]]);
   if (!ok) return;
   const reg = caricaNotebook(nb, f.name);
-  if (VERIFICA) {
-    unisciEventi(reg);
-    const di = altroStudente(reg);
-    evento('file_aperto', di ? { file: f.name, di } : { file: f.name });
-  } else impostaTitolo(senzaEstensione(f.name));
-  $('sottotitolo').textContent = VERIFICA ? S.quaderno : 'Python nel browser';
-  dopoApertura(); salvaInLocale();
+  unisciEventi(reg);
+  const di = altroStudente(reg);
+  evento('file_aperto', di ? { file: f.name, di } : { file: f.name });
+  $('sottotitolo').textContent = S.quaderno;
+  dopoApertura(); salvaInLocale(); precarica(S.t);
 }
 async function nuovo() {
-  if (S.sporco) {
-    const ok = await domanda('Nuovo quaderno?', 'Il quaderno sullo schermo viene sostituito da uno vuoto. <b>Ci sono modifiche non salvate.</b>', [['Annulla', false], ['Nuovo', true, true]]);
-    if (!ok) return;
-  }
-  S.celle = [nuovaCella('code', '')]; S.metaOriginale = {}; S.quaderno = ''; S.contatore = 0;
-  impostaTitolo('Senza titolo');
-  dopoApertura(); salvaInLocale();
-  focusEditor(S.celle[0].id);
+  if (VERIFICA) return;
+  const ok = await inNuovaScheda(() => { S.celle = [nuovaCella('code', '')]; impostaTitolo(nomeLibero('Senza titolo')); });
+  if (ok) focusEditor(S.celle[0].id);
+}
+function nomeLibero(base) {   // "Senza titolo", "Senza titolo 2", ...
+  const usati = new Set(SCHEDE.map(t => t.titolo));
+  if (!usati.has(base)) return base;
+  let i = 2; while (usati.has(`${base} ${i}`)) i++;
+  return `${base} ${i}`;
 }
 async function apriEsempio() {
-  $('velo-aiuto').hidden = true;
-  if (S.sporco) {
-    const ok = await domanda('Aprire l\'esempio?', 'Il quaderno sullo schermo viene sostituito dal quaderno di esempio. <b>Ci sono modifiche non salvate.</b>', [['Annulla', false], ['Apri', true, true]]);
-    if (!ok) return;
-  }
-  await caricaEsempio(); dopoApertura(); salvaInLocale();
+  chiudiFinestre();
+  await inNuovaScheda(caricaEsempio);
 }
 async function caricaEsempio() {
-  try { caricaNotebook(await (await fetch(ESEMPIO)).json(), ''); impostaTitolo('Benvenuto'); }
+  try { caricaNotebook(await (await fetch(ESEMPIO)).json(), ''); impostaTitolo(nomeLibero('Benvenuto')); }
   catch (e) { S.celle = [nuovaCella('markdown', '# Il mio quaderno'), nuovaCella('code', '')]; impostaTitolo('Senza titolo'); }
 }
 
 /* ===================== avvio: modalità libera ===================== */
 async function avviaLibero() {
-  $('box-nome-file').hidden = false; $('b-nuovo').hidden = false;
+  $('box-nome-file').hidden = false; $('b-nuovo').hidden = false; $('b-imp').hidden = false;
   const vecchio = await DB.get('libero');
-  if (vecchio && vecchio.nb) {
-    try {
-      caricaNotebook(vecchio.nb, vecchio.quaderno);
-      impostaTitolo(vecchio.titolo);
+  let ripreso = false;
+  try {
+    const elenco = vecchio && (vecchio.schede || (vecchio.nb ? [vecchio] : null));   // il formato 1.0 aveva un quaderno solo
+    if (elenco && elenco.length) {
+      SCHEDE.length = 0;
+      for (const v of elenco.slice(0, MAX_SCHEDE)) {
+        const t = nuovaScheda(); if (v.id) t.id = v.id;
+        S.t = t;
+        caricaNotebook(v.nb, v.quaderno);
+        t.titolo = v.titolo || 'Senza titolo';
+        t.ultimoSalvataggio = v.ultimoSalvataggio || null;
+        t.sporco = !!v.sporco;
+        SCHEDE.push(t);
+      }
+      S.t = SCHEDE.find(t => t.id === vecchio.attiva) || SCHEDE[0];
       S.dati = vecchio.dati || {};
       S.fileCaricati = Object.keys(S.dati); disegnaFile();
       if (S.pronto) for (const [n, b] of Object.entries(S.dati)) S.py.FS.writeFile(n, b);
-      S.ultimoSalvataggio = vecchio.ultimoSalvataggio || null;
-    } catch (e) { console.warn(e); await caricaEsempio(); }
-  } else await caricaEsempio();
-  S.celle.forEach(c => c.modifica = false);
+      ripreso = true;
+    }
+  } catch (e) { console.warn(e); SCHEDE.length = 0; SCHEDE.push(S.t = nuovaScheda()); ripreso = false; }
+  if (!ripreso) await caricaEsempio();
+  impostaTitolo(S.titolo);
+  SCHEDE.forEach(t => t.celle.forEach(c => c.modifica = false));
   abilita();
-  disegnaTutto();
-  if (vecchio && vecchio.nb) {
-    if (vecchio.sporco) { S.sporco = true; $('b-salva').classList.add('sporco'); }
-    if (S.ultimoSalvataggio) $('stato-salvataggio').textContent = `Ultimo salvataggio alle ${oraBreve(S.ultimoSalvataggio)}`;
-    toast('Riaperto il quaderno dell\'ultima volta.', 'Nuovo', nuovo);
-  }
+  disegnaTutto(); disegnaSchede(); mostraStatoSalvataggio();
+  if (ripreso) toast(SCHEDE.length > 1 ? `Riaperti i ${SCHEDE.length} quaderni dell'ultima volta.` : 'Riaperto il quaderno dell\'ultima volta.', 'Nuovo', nuovo);
   const primaCodice = S.celle.find(c => c.tipo === 'code');
   if (primaCodice) { S.selezionata = primaCodice.id; aggiornaSelezione(); }
-  $('nome-file').addEventListener('input', () => { S.titolo = $('nome-file').value.trim() || 'Senza titolo'; document.title = `${S.titolo} · Pyccolo`; allargaTitolo(); segnaModifica(); });
+  if (S.pronto) precarica(S.t);
+  $('nome-file').addEventListener('input', () => { S.titolo = $('nome-file').value.trim() || 'Senza titolo'; document.title = `${S.titolo} · Pyccolo`; allargaTitolo(); segnaModifica(); disegnaSchede(); });
   $('nome-file').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('nome-file').blur(); } });
-  $('nome-file').addEventListener('blur', () => impostaTitolo($('nome-file').value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim()));
+  $('nome-file').addEventListener('blur', () => { impostaTitolo($('nome-file').value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim()); disegnaSchede(); });
 }
 
 /* ===================== avvio: verifica ===================== */
@@ -1194,20 +1477,281 @@ async function cominciaVerifica(senzaFile) {
   salvaInLocale();
   const primaCodice = S.celle.find(c => c.tipo === 'code');
   if (primaCodice) { S.selezionata = primaCodice.id; aggiornaSelezione(); }
+  precarica(S.t);
 }
+
+/* ===================== dati: anteprima prima di caricarli ===================== */
+const D = { attesa: [], scelto: null, opz: {}, excel: {} };   // attesa: [{nome, bytes}] non ancora dati a Python
+const TABELLARI = /\.(csv|tsv|txt|dat)$/i, EXCEL = /\.xlsx?$/i;
+const SEPARATORI = [[',', 'virgola ,'], [';', 'punto e virgola ;'], ['\t', 'tabulazione'], ['|', 'barra |']];
+const dimensione = n => n < 1024 ? n + ' byte' : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0).replace('.', ',') + ' KB' : (n / 1048576).toFixed(1).replace('.', ',') + ' MB';
+function bytesDi(nome) {
+  const a = D.attesa.find(x => x.nome === nome); if (a) return a.bytes;
+  if (S.dati[nome]) return S.dati[nome];
+  try { return S.py.FS.readFile(nome); } catch (e) { return null; }
+}
+function decodifica(bytes, cod) {
+  const pezzo = bytes.length > 5e6 ? bytes.subarray(0, 5e6) : bytes;
+  if (cod === 'latin-1') return new TextDecoder('windows-1252').decode(pezzo);
+  return new TextDecoder('utf-8').decode(pezzo).replace(/^﻿/, '');
+}
+function indovinaCodifica(bytes) {
+  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, Math.min(bytes.length, 2e6))); return 'utf-8'; }
+  catch (e) { return 'latin-1'; }
+}
+function leggiCsv(testo, sep, max = 21) {   // righe (al massimo max) e quante sono in tutto
+  const righe = []; let riga = [], campo = '', virg = false, tot = 0;
+  for (let i = 0; i < testo.length; i++) {
+    const ch = testo[i];
+    if (virg) {
+      if (ch === '"') { if (testo[i + 1] === '"') { campo += '"'; i++; } else virg = false; }
+      else campo += ch;
+    } else if (ch === '"' && campo === '') virg = true;
+    else if (ch === sep) { riga.push(campo); campo = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && testo[i + 1] === '\n') i++;
+      riga.push(campo); campo = '';
+      if (riga.length > 1 || riga[0] !== '') { tot++; if (righe.length < max) righe.push(riga); }
+      riga = [];
+    } else campo += ch;
+  }
+  if (campo !== '' || riga.length) { riga.push(campo); tot++; if (righe.length < max) righe.push(riga); }
+  return { righe, tot };
+}
+function indovinaSeparatore(testo) {
+  const prime = testo.split(/\r?\n/).filter(r => r.trim()).slice(0, 30);
+  let meglio = ',', punti = -1;
+  for (const [s] of SEPARATORI) {
+    const conti = prime.map(r => leggiCsv(r, s, 1).righe[0]?.length || 1);
+    const primo = conti[0] || 1;
+    if (primo < 2) continue;
+    const uguali = conti.filter(c => c === primo).length / conti.length;
+    const p = uguali * 100 + primo;
+    if (p > punti) { punti = p; meglio = s; }
+  }
+  return meglio;
+}
+function indovinaDecimale(righe, sep) {
+  if (sep === ',') return '.';
+  const celle = righe.slice(1).flat();
+  const conVirgola = celle.filter(c => /^\s*-?\d{1,3}(\.\d{3})*,\d+\s*$|^\s*-?\d+,\d+\s*$/.test(c)).length;
+  const conPunto = celle.filter(c => /^\s*-?\d+\.\d+\s*$/.test(c)).length;
+  return conVirgola > conPunto ? ',' : '.';
+}
+function opzioniCsv(nome) {
+  if (!D.opz[nome]) {
+    const bytes = bytesDi(nome);
+    const cod = indovinaCodifica(bytes);
+    const testo = decodifica(bytes, cod);
+    const sep = indovinaSeparatore(testo);
+    D.opz[nome] = { cod, sep, dec: indovinaDecimale(leggiCsv(testo, sep).righe, sep) };
+  }
+  return D.opz[nome];
+}
+const stringaPy = s => '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+function codiceLettura(nome) {
+  if (EXCEL.test(nome)) {
+    const e = D.excel[nome];
+    return `df = pd.read_excel(${stringaPy(nome)}${e && e.fogli && e.fogli.length > 1 ? `, sheet_name=${stringaPy(e.foglio)}` : ''})`;
+  }
+  const o = opzioniCsv(nome), a = [stringaPy(nome)];
+  if (o.sep !== ',') a.push(`sep=${o.sep === '\t' ? '"\\t"' : stringaPy(o.sep)}`);
+  if (o.dec === ',') a.push('decimal=","');
+  if (o.cod === 'latin-1') a.push('encoding="latin-1"');
+  return `df = pd.read_csv(${a.join(', ')})`;
+}
+function tabellaHtml(colonne, righe) {
+  return '<div class="tab-anteprima"><table><thead><tr>' + colonne.map(c => `<th>${esc(c)}</th>`).join('') + '</tr></thead><tbody>' +
+    righe.map(r => '<tr>' + colonne.map((_, i) => `<td>${esc(r[i] ?? '')}</td>`).join('') + '</tr>').join('') + '</tbody></table></div>';
+}
+function apriDati(nuovi = [], scegli = null) {
+  if (VERIFICA) { if (nuovi.length) caricaDati(nuovi); else $('in-dati').click(); return; }
+  $('velo-dati').hidden = false;
+  if (nuovi.length) aggiungiInAttesa(nuovi);
+  else { D.scelto = scegli || (D.scelto && bytesDi(D.scelto) ? D.scelto : (D.attesa[0] || {}).nome || S.fileCaricati[0] || null); disegnaDati(); }
+}
+async function aggiungiInAttesa(files) {
+  const ipynb = files.filter(f => /\.ipynb$/i.test(f.name));
+  for (const f of files) {
+    if (ipynb.includes(f)) continue;
+    const bytes = new Uint8Array(await leggiFile(f, false));
+    D.attesa = D.attesa.filter(x => x.nome !== f.name).concat([{ nome: f.name, bytes }]);
+    delete D.opz[f.name]; delete D.excel[f.name];
+    D.scelto = f.name;
+  }
+  for (const f of ipynb) await apriFile(f);
+  if (D.attesa.length) { $('velo-dati').hidden = false; disegnaDati(); }
+  else if (!$('velo-dati').hidden) disegnaDati();
+}
+function disegnaDati() {
+  const tutti = [...new Set([...D.attesa.map(x => x.nome), ...S.fileCaricati])];
+  if (D.scelto && !tutti.includes(D.scelto)) D.scelto = tutti[0] || null;
+  $('lista-dati').innerHTML = tutti.map(n => {
+    const nuovo = D.attesa.some(x => x.nome === n), b = bytesDi(n);
+    return `<button class="fd${n === D.scelto ? ' sel' : ''}${nuovo ? ' nuovo' : ''}" data-nome="${esc(n)}">${esc(n)}<small>${nuovo ? 'da caricare · ' : ''}${b ? dimensione(b.length) : ''}</small></button>`;
+  }).join('');
+  disegnaAnteprima();
+  const inAttesa = D.attesa.length > 0, s = D.scelto, caricato = s && !D.attesa.some(x => x.nome === s);
+  const sc = $('scelte-dati'); sc.innerHTML = '';
+  const bottone = (testo, fn, cls) => { const b = document.createElement('button'); b.textContent = testo; if (cls) b.className = cls; b.onclick = fn; sc.append(b); return b; };
+  if (caricato) {
+    bottone('Togliere il file', () => togliFile(s), 'secondario');
+    bottone('Scaricare', () => scaricaBlob(new Blob([bytesDi(s)]), s), 'secondario');
+  }
+  if (inAttesa) {
+    bottone('Annullare', () => { D.attesa = []; disegnaDati(); if (!S.fileCaricati.length) $('velo-dati').hidden = true; });
+    bottone(D.attesa.length > 1 ? `Caricare i ${D.attesa.length} file` : 'Caricare', () => confermaDati(false));
+    if (s && leggibile(s)) bottone('Caricare e scrivere il codice', () => confermaDati(true), 'primario');
+  } else {
+    if (s && leggibile(s)) bottone('Scrivere il codice in una cella', () => scriviCodice(s));
+    bottone('Chiudere', () => { $('velo-dati').hidden = true; }, 'primario');
+  }
+}
+const leggibile = n => TABELLARI.test(n) || /\.xlsx$/i.test(n);
+async function disegnaAnteprima() {
+  const box = $('anteprima-dati'), n = D.scelto;
+  if (!n) { box.innerHTML = '<p class="vuoto-dati">Nessun file ancora. Trascinare qui un file di dati (csv, xlsx, txt) o usare «Scegliere i file».</p>'; return; }
+  const bytes = bytesDi(n);
+  if (!bytes) { box.innerHTML = ''; return; }
+  if (TABELLARI.test(n)) {
+    const o = opzioniCsv(n);
+    const { righe, tot } = leggiCsv(decodifica(bytes, o.cod), o.sep);
+    const sel = (id, voci, val) => `<select id="${id}">${voci.map(([v, et]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(et)}</option>`).join('')}</select>`;
+    const colonne = righe[0] || [];
+    box.innerHTML = `<div class="opz-dati">
+        <label>Separatore ${sel('o-sep', SEPARATORI, o.sep)}</label>
+        <label>Decimali ${sel('o-dec', [['.', 'punto 1.5'], [',', 'virgola 1,5']], o.dec)}</label>
+        <label>Codifica ${sel('o-cod', [['utf-8', 'UTF-8'], ['latin-1', 'Latin-1 (Excel vecchio)']], o.cod)}</label>
+      </div>
+      <div class="info-dati">${Math.max(0, tot - 1)} righe e ${colonne.length} colonne${tot > 21 ? ' · qui sotto le prime 20' : ''}${colonne.length < 2 ? ' · <b>una colonna sola: forse il separatore è un altro</b>' : ''}</div>
+      ${tabellaHtml(colonne, righe.slice(1))}
+      <pre class="codice-dati">${esc(codiceLettura(n))}</pre>`;
+    for (const [id, k] of [['o-sep', 'sep'], ['o-dec', 'dec'], ['o-cod', 'cod']]) $(id).onchange = e => { o[k] = e.target.value; disegnaAnteprima(); };
+  } else if (EXCEL.test(n)) {
+    if (/\.xls$/i.test(n)) { box.innerHTML = '<p class="vuoto-dati">I file .xls (Excel molto vecchio) qui non si leggono: aprirlo in Excel e salvarlo come .xlsx o .csv.</p>'; return; }
+    const e = D.excel[n];
+    if (!e || e.errore || e.inCorso) {
+      box.innerHTML = `<p class="vuoto-dati">${e && e.errore ? esc(e.errore) : (S.pronto ? 'Anteprima in preparazione…' : 'L\'anteprima arriva quando Python è pronto…')}</p>`;
+      if (!e) anteprimaExcel(n);
+      return;
+    }
+    box.innerHTML = `<div class="opz-dati">${e.fogli.length > 1 ? `<label>Foglio <select id="o-foglio">${e.fogli.map(f => `<option${f === e.foglio ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></label>` : `<span>Foglio: ${esc(e.foglio)}</span>`}</div>
+      <div class="info-dati">${e.totale} righe e ${e.colonne.length} colonne${e.totale > 20 ? ' · qui sotto le prime 20' : ''}</div>
+      ${tabellaHtml(e.colonne, e.righe)}
+      <pre class="codice-dati">${esc(codiceLettura(n))}</pre>`;
+    if ($('o-foglio')) $('o-foglio').onchange = ev => anteprimaExcel(n, ev.target.value);
+  } else {
+    const testo = new TextDecoder('utf-8').decode(bytes.subarray(0, 4000));
+    box.innerHTML = `<div class="info-dati">${dimensione(bytes.length)}${bytes.length > 4000 ? ' · qui sotto l\'inizio' : ''}</div><pre class="testo-dati">${esc(testo)}</pre>`;
+  }
+}
+async function anteprimaExcel(n, foglio = '') {
+  D.excel[n] = { inCorso: true };
+  if (D.scelto === n) disegnaAnteprima();
+  await pythonPronto;
+  try {
+    await S.py.loadPackage(['pandas'], OPZ_PACCHETTI);
+    await installaExtra();
+    S.py.FS.writeFile('/tmp/_anteprima.xlsx', bytesDi(n));
+    D.excel[n] = JSON.parse(S.py.globals.get('_anteprima_excel')('/tmp/_anteprima.xlsx', foglio));
+  } catch (e) {
+    console.warn(e);
+    D.excel[n] = { errore: 'Questo file Excel non si riesce a leggere.' };
+  }
+  if (D.scelto === n && !$('velo-dati').hidden) disegnaAnteprima();
+}
+async function confermaDati(conCodice) {
+  const s = D.scelto, lista = D.attesa; D.attesa = [];
+  for (const x of lista) await scriviFile(x.nome, x.bytes);
+  $('velo-dati').hidden = true;
+  if (conCodice && s) scriviCodice(s);
+  else toast(lista.length === 1 ? `Caricato ${lista[0].nome}.` : `Caricati ${lista.length} file.`);
+}
+function scriviCodice(nome) {
+  $('velo-dati').hidden = true;
+  const conPandas = S.celle.some(c => c.tipo === 'code' && /import\s+pandas/.test(c.sorgente));
+  const c = inserisciDopo(S.selezionata, 'code'); if (!c) return;
+  c.sorgente = (conPandas ? '' : 'import pandas as pd\n') + codiceLettura(nome) + '\ndf.head()';
+  disegnaCorpo(c); focusEditor(c.id, true); segnaModifica();
+}
+async function togliFile(nome) {
+  const ok = await domanda('Togliere il file?', `<b>${esc(nome)}</b> viene tolto dalla cartella di Python. Il file sul computer resta.`, [['Annulla', false], ['Togli', true, true]]);
+  if (!ok) return;
+  delete S.dati[nome]; delete D.opz[nome]; delete D.excel[nome];
+  try { S.py && S.py.FS.unlink(nome); } catch (e) { }
+  S.fileCaricati = S.fileCaricati.filter(f => f !== nome);
+  disegnaFile(); salvaInLocale(); disegnaDati();
+}
+$('lista-dati').addEventListener('click', e => { const b = e.target.closest('.fd'); if (b) { D.scelto = b.dataset.nome; disegnaDati(); } });
+$('file-bar').addEventListener('click', e => { const b = e.target.closest('button.f'); if (b) apriDati([], b.dataset.nome); });
+$('b-scegli-dati').onclick = () => $('in-dati').click();
+$('b-chiudi-dati').onclick = () => { if (D.attesa.length) D.attesa = []; $('velo-dati').hidden = true; };
+
+/* ===================== impostazioni ===================== */
+function applicaImpostazioni() {
+  const h = document.documentElement;
+  h.dataset.tema = IMP.tema === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'scuro' : 'chiaro') : IMP.tema;
+  h.dataset.codice = IMP.codice; h.dataset.larghezza = IMP.larghezza;
+  impostaAiuti();
+  document.querySelectorAll('#velo-imp .segmenti').forEach(g => g.querySelectorAll('button').forEach(b => b.classList.toggle('attivo', String(IMP[g.dataset.imp]) === b.dataset.v)));
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (IMP.tema === 'auto') applicaImpostazioni(); });
+async function aggiornaSpazio() {
+  let testo = `Python arriva da: ${nomeFonte(FONTE)}.`;
+  try {
+    const n = (await (await caches.open('pyccolo-python-v1')).keys()).length;
+    const st = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    testo += n ? ` Su questo dispositivo ci sono ${n} file di Python e librerie` + (st ? ` (in tutto Pyccolo occupa ${dimensione(st.usage || 0)}).` : '.') : ' Su questo dispositivo non c\'è ancora niente.';
+  } catch (e) { }
+  $('spazio').textContent = testo;
+}
+function apriImpostazioni() { applicaImpostazioni(); aggiornaSpazio(); $('velo-imp').hidden = false; }
+$('velo-imp').addEventListener('click', e => {
+  const b = e.target.closest('.segmenti button'); if (!b) return;
+  const k = b.closest('.segmenti').dataset.imp;
+  const v = k === 'limite' ? Number(b.dataset.v) : k === 'aiuti' ? b.dataset.v === 'true' : b.dataset.v;
+  const prima = IMP[k]; IMP[k] = v; salvaImpostazioni(); applicaImpostazioni();
+  if (k === 'fonte' && prima !== v) toast('Vale dalla prossima apertura della pagina.', 'Ricaricare ora', () => location.reload());
+});
+$('b-scarica-base').onclick = async () => {
+  const b = $('b-scarica-base'); b.disabled = true; b.textContent = 'Scarico…';
+  try {
+    if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+    await pythonPronto;
+    await S.py.loadPackage(FONTE === PYODIDE_SITO ? ['numpy', 'pandas', 'matplotlib'] : ['numpy', 'pandas', 'matplotlib', 'micropip'], OPZ_PACCHETTI);
+    await installaExtra();
+    toast('Fatto: Python, pandas e matplotlib sono su questo dispositivo.');
+  } catch (e) { toast('Non riuscito: controllare la connessione.'); }
+  b.disabled = false; b.textContent = 'Scaricare ora pandas e matplotlib'; aggiornaSpazio();
+};
+$('b-libera').onclick = async () => {
+  const ok = await domanda('Liberare spazio?', 'Python e le librerie vengono tolti da questo dispositivo: alla prossima apertura si riscaricano. I quaderni restano.', [['Annulla', false], ['Libera', true, true]]);
+  if (!ok) return;
+  await caches.delete('pyccolo-python-v1'); aggiornaSpazio(); toast('Fatto.');
+};
+$('b-cancella-tutto').onclick = async () => {
+  const ok = await domanda('Cancellare tutti i dati?', 'Su questo dispositivo vengono cancellati i quaderni aperti, i file di dati, le impostazioni, i salvataggi automatici (anche quelli delle verifiche) e Python scaricato. I file .ipynb salvati sul computer restano. Non si può annullare.', [['Annulla', false], ['Cancella tutto', true, true]]);
+  if (!ok) return;
+  S.attivo = false;
+  try { localStorage.clear(); } catch (e) { }
+  try { for (const k of await caches.keys()) await caches.delete(k); } catch (e) { }
+  await new Promise(r => { const q = indexedDB.deleteDatabase('pyccolo'); q.onsuccess = q.onerror = q.onblocked = r; });
+  location.reload();
+};
+$('b-chiudi-imp').onclick = () => { $('velo-imp').hidden = true; };
 
 /* ===================== pulsanti, file, trascinamento ===================== */
 $('in-ipynb').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  if ($('in-ipynb').dataset.dove === 'inizio') { $('in-ipynb').dataset.dove = ''; await scegliFileIniziale(f); return; }
-  await apriFile(f);
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length) return;
+  if ($('in-ipynb').dataset.dove === 'inizio') { $('in-ipynb').dataset.dove = ''; await scegliFileIniziale(files[0]); return; }
+  for (const f of VERIFICA ? files.slice(0, 1) : files) await apriFile(f);
 });
-async function caricaDati(files) {
+async function caricaDati(files) {   // verifica: senza anteprima
   if (!files.length) return;
   for (const f of files) await scriviFile(f.name, new Uint8Array(await leggiFile(f, false)));
-  toast(files.length === 1 ? `Caricato ${files[0].name}: si legge con pd.read_${/\.xlsx?$/i.test(files[0].name) ? 'excel' : 'csv'}("${files[0].name}")` : `Caricati ${files.length} file.`);
+  toast(files.length === 1 ? `Caricato ${files[0].name}.` : `Caricati ${files.length} file.`);
 }
-$('in-dati').addEventListener('change', async e => { const files = [...e.target.files]; e.target.value = ''; await caricaDati(files); });
+$('in-dati').addEventListener('change', async e => { const files = [...e.target.files]; e.target.value = ''; if (VERIFICA) await caricaDati(files); else await aggiungiInAttesa(files); });
 
 let contaTrascina = 0;
 document.addEventListener('dragenter', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files') && S.attivo) { contaTrascina++; $('trascina').hidden = false; } });
@@ -1218,6 +1762,7 @@ document.addEventListener('drop', async e => {
   e.preventDefault(); contaTrascina = 0; $('trascina').hidden = true;
   if (!S.attivo) return;
   const files = [...e.dataTransfer.files];
+  if (!VERIFICA) return aggiungiInAttesa(files);
   const nb = files.find(f => /\.ipynb$/i.test(f.name));
   const altri = files.filter(f => f !== nb);
   if (altri.length) await caricaDati(altri);
@@ -1230,20 +1775,21 @@ $('b-codice').onclick = () => inserisciDopo(S.selezionata, 'code');
 $('b-testo').onclick = () => inserisciDopo(S.selezionata, 'markdown');
 $('b-tutto').onclick = eseguiTutto;
 $('b-riavvia').onclick = riavvia;
-$('b-dati').onclick = () => $('in-dati').click();
-$('b-apri').onclick = () => { $('in-ipynb').dataset.dove = ''; $('in-ipynb').click(); };
+$('b-dati').onclick = () => apriDati();
+$('b-apri').onclick = () => { $('in-ipynb').dataset.dove = ''; $('in-ipynb').multiple = !VERIFICA; $('in-ipynb').click(); };
 $('b-aiuto').onclick = () => { $('velo-aiuto').hidden = false; };
 $('b-chiudi-aiuto').onclick = () => { $('velo-aiuto').hidden = true; };
 $('b-esempio').onclick = apriEsempio;
+$('b-imp').onclick = apriImpostazioni;
 $('b-tema').onclick = () => {
-  const t = document.documentElement.dataset.tema === 'scuro' ? 'chiaro' : 'scuro';
-  document.documentElement.dataset.tema = t;
-  try { localStorage.setItem('pyccolo:tema', t); } catch (e) { }
+  IMP.tema = document.documentElement.dataset.tema === 'scuro' ? 'chiaro' : 'scuro';
+  salvaImpostazioni(); applicaImpostazioni();
 };
 $('versione').textContent = 'Pyccolo ' + VERSIONE;
+$('versione-imp').textContent = 'Pyccolo ' + VERSIONE;
 
 avviaPython().catch(erroreAvvio);
 if (VERIFICA) preparaVerifica(); else avviaLibero();
 
 // per le prove automatiche
-window.NB = { S, serializza, salva, accoda, eseguiTutto, caricaNotebook, ridisegnaDaCapo, pythonPronto, nomeFile, apriFile, caricaDati };
+window.NB = { S, SCHEDE, serializza, salva, accoda, eseguiTutto, caricaNotebook, ridisegnaDaCapo, pythonPronto, nomeFile, apriFile, caricaDati, aggiungiInAttesa, vaiScheda, chiudiScheda, nuovo, IMP, magie, fonte: () => FONTE };
