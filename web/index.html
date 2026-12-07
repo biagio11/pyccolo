@@ -100,9 +100,9 @@
 </div>
 
 <!-- Aiuto -->
-<div class="velo chiudibile" id="velo-aiuto" hidden>
-  <div class="finestra" style="width:min(580px,100%)">
-    <h2>Come si usa</h2>
+<div class="velo chiudibile laterale" id="velo-aiuto" hidden>
+  <div class="finestra" role="dialog" aria-labelledby="t-aiuto">
+    <div class="testa"><h2 id="t-aiuto">Come si usa</h2><button class="chiudi" id="b-chiudi-aiuto" aria-label="Chiudi">×</button></div>
     <table class="tasti">
       <tr><td><kbd>Maiusc</kbd> + <kbd>Invio</kbd></td><td>esegue la cella e passa alla successiva</td></tr>
       <tr><td><kbd>Ctrl</kbd> + <kbd>Invio</kbd></td><td>esegue la cella e resta lì</td></tr>
@@ -122,12 +122,12 @@
       <p style="font-size:14px"><button type="button" class="link" id="b-esempio">Aprire il quaderno di esempio</button></p>
     </div>
     <p style="font-size:13px;color:var(--grigio)">Python 3.13 (Pyodide). Si scarica una volta sola e poi resta su questo dispositivo. Il codice gira qui e nessun dato viene inviato. Il lavoro resta nel browser finché non si salva il file. <span id="versione"></span> · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Termini</a></p>
-    <div class="scelte"><button class="primario" id="b-chiudi-aiuto">Ho capito</button></div>
+    <div class="scelte"><button class="primario" id="b-capito">Ho capito</button></div>
   </div>
 </div>
 
 <!-- Dati: anteprima prima di caricarli -->
-<div class="velo chiudibile" id="velo-dati" hidden>
+<div class="velo chiudibile laterale largo" id="velo-dati" hidden>
   <div class="finestra larga" role="dialog" aria-labelledby="t-dati">
     <div class="testa"><h2 id="t-dati">Dati</h2><button class="chiudi" id="b-chiudi-dati" aria-label="Chiudi">×</button></div>
     <div class="scegli-file"><button type="button" id="b-scegli-dati">Scegliere i file</button><span class="piccolo" style="margin:0">oppure trascinarli qui (csv, xlsx, txt, json)</span></div>
@@ -138,7 +138,7 @@
 </div>
 
 <!-- Impostazioni -->
-<div class="velo chiudibile" id="velo-imp" hidden>
+<div class="velo chiudibile laterale" id="velo-imp" hidden>
   <div class="finestra impostazioni" role="dialog" aria-labelledby="t-imp">
     <div class="testa"><h2 id="t-imp">Impostazioni</h2><button class="chiudi" id="b-chiudi-imp" aria-label="Chiudi">×</button></div>
 

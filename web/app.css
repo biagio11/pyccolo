@@ -251,6 +251,22 @@ main { max-width: 1060px; margin: 18px auto 120px; padding: 0 18px; }
 .link-imp .pericolo { color: var(--rosso); }
 .piede-imp { margin-top: 14px; font-size: 12.5px; color: var(--grigio); text-align: center; }
 
+/* ---------- pannelli laterali (da destra; dal basso sul telefono), come in Algory ---------- */
+.velo.laterale { place-items: stretch end; padding: 0; background: rgba(0,0,0,.38); animation: velo-in .26s ease-out; }
+.velo.laterale > .finestra { width: min(520px, 62vw); height: 100%; max-height: none; border-radius: 0; padding: 20px 24px;
+  border-left: 1px solid var(--bordo); box-shadow: -14px 0 40px rgba(0,0,0,.22); animation: da-destra .26s cubic-bezier(.215,.61,.355,1); }
+.velo.laterale.largo > .finestra { width: min(780px, 70vw); }
+.velo.laterale.chiude { animation: velo-via .19s ease-in forwards; }
+.velo.laterale.chiude > .finestra { animation: a-destra .19s ease-in forwards; }
+.velo.laterale .testa { position: sticky; top: -20px; z-index: 3; background: var(--pannello); margin: -20px 0 8px; padding: 16px 0 8px; }
+.velo.laterale .scelte { position: sticky; bottom: -20px; z-index: 3; background: var(--pannello); margin-bottom: -20px; padding: 12px 0 20px; }
+@keyframes velo-in { from { background: transparent; } }
+@keyframes velo-via { to { background: transparent; } }
+@keyframes da-destra { from { transform: translateX(100%); } }
+@keyframes a-destra { to { transform: translateX(100%); } }
+@keyframes dal-basso { from { transform: translateY(100%); } }
+@keyframes in-basso { to { transform: translateY(100%); } }
+
 .trascina { position: fixed; inset: 10px; border: 3px dashed var(--blu); border-radius: 16px; background: rgba(47,127,224,.08);
   z-index: 150; display: grid; place-items: center; font-size: 20px; font-weight: 600; color: var(--blu); pointer-events: none; }
 
@@ -270,10 +286,18 @@ main { max-width: 1060px; margin: 18px auto 120px; padding: 0 18px; }
   .voce { flex-direction: column; align-items: stretch; }
   .segmenti { align-self: flex-start; }
   .finestra { padding: 18px 16px 16px; }
+  .velo.laterale { place-items: end stretch; }
+  .velo.laterale > .finestra, .velo.laterale.largo > .finestra { width: 100%; height: auto; max-height: 92vh; border-left: 0; border-radius: 16px 16px 0 0;
+    padding: 20px 16px; box-shadow: 0 -10px 40px rgba(0,0,0,.25); animation-name: dal-basso; }
+  .velo.laterale.chiude > .finestra { animation-name: in-basso; }
+  .velo.laterale .testa::before { content: ""; position: absolute; top: 6px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--campo); }
   .editor pre, .editor textarea { padding: 8px 9px; font-size: 13.5px; }
 }
 /* senza mouse (telefono, tablet): i pulsanti per aggiungere celle si vedono sempre */
 @media (hover: none) {
   .inserisci { opacity: .75; height: 30px; }
   .inserisci button { height: 26px; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .velo.laterale, .velo.laterale > .finestra { animation: none !important; }
 }

@@ -1248,7 +1248,16 @@ async function leggiIpynb(f) {
   try { const nb = JSON.parse(await leggiFile(f)); if (!Array.isArray(nb.cells)) throw 0; return nb; }
   catch (x) { toast(`${f.name}: non è un quaderno .ipynb valido.`); return null; }
 }
-const chiudiFinestre = () => document.querySelectorAll('.velo.chiudibile').forEach(v => v.hidden = true);
+// Dati, Impostazioni e Aiuto: pannelli che scorrono da destra (dal basso sul telefono), come in Algory
+function apriPannello(id) { const v = $(id); clearTimeout(v._chiude); v.classList.remove('chiude'); v.hidden = false; }
+function chiudiPannello(id) {
+  const v = $(id); if (v.hidden || v.classList.contains('chiude')) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { v.hidden = true; return; }
+  v.classList.add('chiude');
+  v._chiude = setTimeout(() => { v.hidden = true; v.classList.remove('chiude'); }, 190);
+}
+const chiudiFinestre = () => document.querySelectorAll('.velo.chiudibile:not([hidden])').forEach(v => v.querySelector('.chiudi').click());
+document.querySelectorAll('.velo.laterale').forEach(v => v.addEventListener('mousedown', e => { if (e.target === v) v.querySelector('.chiudi').click(); }));
 
 /* ===================== schede (più quaderni aperti, non in verifica) ===================== */
 function disegnaSchede() {
@@ -1567,7 +1576,7 @@ function tabellaHtml(colonne, righe) {
 }
 function apriDati(nuovi = [], scegli = null) {
   if (VERIFICA) { if (nuovi.length) caricaDati(nuovi); else $('in-dati').click(); return; }
-  $('velo-dati').hidden = false;
+  apriPannello('velo-dati');
   if (nuovi.length) aggiungiInAttesa(nuovi);
   else { D.scelto = scegli || (D.scelto && bytesDi(D.scelto) ? D.scelto : (D.attesa[0] || {}).nome || S.fileCaricati[0] || null); disegnaDati(); }
 }
@@ -1581,7 +1590,7 @@ async function aggiungiInAttesa(files) {
     D.scelto = f.name;
   }
   for (const f of ipynb) await apriFile(f);
-  if (D.attesa.length) { $('velo-dati').hidden = false; disegnaDati(); }
+  if (D.attesa.length) { apriPannello('velo-dati'); disegnaDati(); }
   else if (!$('velo-dati').hidden) disegnaDati();
 }
 function disegnaDati() {
@@ -1600,12 +1609,12 @@ function disegnaDati() {
     bottone('Scaricare', () => scaricaBlob(new Blob([bytesDi(s)]), s), 'secondario');
   }
   if (inAttesa) {
-    bottone('Annullare', () => { D.attesa = []; disegnaDati(); if (!S.fileCaricati.length) $('velo-dati').hidden = true; });
+    bottone('Annullare', () => { D.attesa = []; disegnaDati(); if (!S.fileCaricati.length) chiudiPannello('velo-dati'); });
     bottone(D.attesa.length > 1 ? `Caricare i ${D.attesa.length} file` : 'Caricare', () => confermaDati(false));
     if (s && leggibile(s)) bottone('Caricare e scrivere il codice', () => confermaDati(true), 'primario');
   } else {
     if (s && leggibile(s)) bottone('Scrivere il codice in una cella', () => scriviCodice(s));
-    bottone('Chiudere', () => { $('velo-dati').hidden = true; }, 'primario');
+    bottone('Chiudere', () => { chiudiPannello('velo-dati'); }, 'primario');
   }
 }
 const leggibile = n => TABELLARI.test(n) || /\.xlsx$/i.test(n);
@@ -1664,12 +1673,12 @@ async function anteprimaExcel(n, foglio = '') {
 async function confermaDati(conCodice) {
   const s = D.scelto, lista = D.attesa; D.attesa = [];
   for (const x of lista) await scriviFile(x.nome, x.bytes);
-  $('velo-dati').hidden = true;
+  chiudiPannello('velo-dati');
   if (conCodice && s) scriviCodice(s);
   else toast(lista.length === 1 ? `Caricato ${lista[0].nome}.` : `Caricati ${lista.length} file.`);
 }
 function scriviCodice(nome) {
-  $('velo-dati').hidden = true;
+  chiudiPannello('velo-dati');
   const conPandas = S.celle.some(c => c.tipo === 'code' && /import\s+pandas/.test(c.sorgente));
   const c = inserisciDopo(S.selezionata, 'code'); if (!c) return;
   c.sorgente = (conPandas ? '' : 'import pandas as pd\n') + codiceLettura(nome) + '\ndf.head()';
@@ -1686,7 +1695,7 @@ async function togliFile(nome) {
 $('lista-dati').addEventListener('click', e => { const b = e.target.closest('.fd'); if (b) { D.scelto = b.dataset.nome; disegnaDati(); } });
 $('file-bar').addEventListener('click', e => { const b = e.target.closest('button.f'); if (b) apriDati([], b.dataset.nome); });
 $('b-scegli-dati').onclick = () => $('in-dati').click();
-$('b-chiudi-dati').onclick = () => { if (D.attesa.length) D.attesa = []; $('velo-dati').hidden = true; };
+$('b-chiudi-dati').onclick = () => { if (D.attesa.length) D.attesa = []; chiudiPannello('velo-dati'); };
 
 /* ===================== impostazioni ===================== */
 function applicaImpostazioni() {
@@ -1706,7 +1715,7 @@ async function aggiornaSpazio() {
   } catch (e) { }
   $('spazio').textContent = testo;
 }
-function apriImpostazioni() { applicaImpostazioni(); aggiornaSpazio(); $('velo-imp').hidden = false; }
+function apriImpostazioni() { applicaImpostazioni(); aggiornaSpazio(); apriPannello('velo-imp'); }
 $('velo-imp').addEventListener('click', e => {
   const b = e.target.closest('.segmenti button'); if (!b) return;
   const k = b.closest('.segmenti').dataset.imp;
@@ -1739,7 +1748,7 @@ $('b-cancella-tutto').onclick = async () => {
   await new Promise(r => { const q = indexedDB.deleteDatabase('pyccolo'); q.onsuccess = q.onerror = q.onblocked = r; });
   location.reload();
 };
-$('b-chiudi-imp').onclick = () => { $('velo-imp').hidden = true; };
+$('b-chiudi-imp').onclick = () => chiudiPannello('velo-imp');
 
 /* ===================== pulsanti, file, trascinamento ===================== */
 $('in-ipynb').addEventListener('change', async e => {
@@ -1778,8 +1787,9 @@ $('b-tutto').onclick = eseguiTutto;
 $('b-riavvia').onclick = riavvia;
 $('b-dati').onclick = () => apriDati();
 $('b-apri').onclick = () => { $('in-ipynb').dataset.dove = ''; $('in-ipynb').multiple = !VERIFICA; $('in-ipynb').click(); };
-$('b-aiuto').onclick = () => { $('velo-aiuto').hidden = false; };
-$('b-chiudi-aiuto').onclick = () => { $('velo-aiuto').hidden = true; };
+$('b-aiuto').onclick = () => apriPannello('velo-aiuto');
+$('b-chiudi-aiuto').onclick = () => chiudiPannello('velo-aiuto');
+$('b-capito').onclick = () => chiudiPannello('velo-aiuto');
 $('b-esempio').onclick = apriEsempio;
 $('b-imp').onclick = apriImpostazioni;
 $('b-tema').onclick = () => {
