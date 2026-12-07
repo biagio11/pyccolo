@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pyccolo · Python nel browser</title>
+<meta name="description" content="Quaderno Python nel browser, anche dal telefono: niente account e niente installazioni. Apre e salva file .ipynb, con pandas e matplotlib.">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1f5fbf">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/app.css">
+<script src="/tema.js"></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<header>
+  <div class="riga1">
+    <a href="/" title="Pyccolo" tabindex="-1"><img class="logo" src="/favicon.svg" alt="" width="30" height="30"></a>
+    <div class="titolo" id="box-titolo">
+      <div class="nome-file" id="box-nome-file" hidden><input id="nome-file" maxlength="80" spellcheck="false" aria-label="Nome del quaderno" title="Nome del file (si può cambiare)"><span class="est">.ipynb</span></div>
+      <span id="titolo-fisso" hidden>Verifica</span>
+      <small id="sottotitolo">Python nel browser</small>
+    </div>
+    <div class="spazio"></div>
+    <span class="chip" id="chip-python" title="Stato di Python"><span class="pallino"></span><span id="stato-python">Python: in caricamento</span></span>
+    <span class="chip" id="chip-studente" hidden><span class="studente" id="nome-studente"></span></span>
+  </div>
+  <div class="riga2">
+    <button class="btn salva" id="b-salva" title="Salvare il quaderno come file .ipynb (Ctrl+S)" disabled>
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 4a2 2 0 0 1 2-2h11.6L21 6.4V20a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#0f3a7a"/>
+        <path d="M3.6 4a1.4 1.4 0 0 1 1.4-1.4h11.35l4.05 4.05V20a1.4 1.4 0 0 1-1.4 1.4H5A1.4 1.4 0 0 1 3.6 20z" fill="#2f6fd6"/>
+        <rect x="6.6" y="2.6" width="9.2" height="6.4" rx=".7" fill="#e3e8ef"/>
+        <rect x="12.4" y="3.6" width="2.1" height="4.3" rx=".35" fill="#2f6fd6"/>
+        <rect x="5.6" y="12" width="12.8" height="9.4" rx="1" fill="#fbfcfe"/>
+        <path d="M7.6 14.9h8.8M7.6 17.3h8.8M7.6 19.6h5.6" stroke="#a6b4c8" stroke-width=".9" stroke-linecap="round"/>
+      </svg>
+      <span>Salva</span>
+    </button>
+    <span class="stato-salvataggio" id="stato-salvataggio">Non ancora salvato</span>
+    <span class="sep"></span>
+    <button class="btn" id="b-nuovo" title="Nuovo quaderno vuoto" hidden><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="et">Nuovo</span></button>
+    <button class="btn" id="b-apri" title="Aprire un file .ipynb (anche di Colab o Jupyter)" disabled><svg width="16" height="16" viewBox="0 0 16 16"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="et">Apri</span></button>
+    <span class="sep"></span>
+    <button class="btn" id="b-codice" title="Aggiungere una cella di codice sotto quella selezionata (B)" disabled><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Codice</span></button>
+    <button class="btn" id="b-testo" title="Aggiungere una cella di testo sotto quella selezionata" disabled><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Testo</span></button>
+    <span class="sep"></span>
+    <button class="btn" id="b-tutto" title="Eseguire tutte le celle, dall'alto (Ctrl+F9)" disabled><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 2.5v11l5-5.5zM8.5 2.5v11l5-5.5z" fill="currentColor"/></svg><span class="et">Esegui tutto</span></button>
+    <button class="btn" id="b-riavvia" title="Riavviare Python: cancella tutte le variabili" disabled><svg width="16" height="16" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="et">Riavvia</span></button>
+    <span class="sep"></span>
+    <button class="btn" id="b-dati" title="Caricare un file di dati (csv, xlsx, txt) che pandas può leggere" disabled><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 11v2.5h11V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="et">Carica dati</span></button>
+    <div class="spazio"></div>
+    <button class="btn" id="b-tema" title="Tema chiaro o scuro"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
+    <button class="btn" id="b-aiuto" title="Tasti e aiuto"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="currentColor"/></svg><span class="et">Aiuto</span></button>
+  </div>
+</header>
+
+<main>
+  <div class="avviso-carica" id="avviso-carica"><b>Python in preparazione.</b> <span id="msg-carica">La prima volta ci vuole qualche secondo, poi resta nel browser.</span>
+    <div class="barra-prog"><div id="prog"></div></div></div>
+  <div class="file-bar" id="file-bar"></div>
+  <div id="celle"></div>
+  <div class="registro" id="registro" hidden></div>
+  <div class="piede" id="piede">Pyccolo · Python gira su questo dispositivo, nessun dato viene inviato · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Termini</a> · <a href="https://github.com/biagio11/pyccolo" target="_blank" rel="noopener">Codice</a></div>
+</main>
+
+<input type="file" id="in-ipynb" accept=".ipynb,application/json,application/x-ipynb+json" hidden>
+<input type="file" id="in-dati" multiple hidden>
+<input type="file" id="in-colab" multiple hidden>
+
+<!-- Verifica: chi sei e quale fila -->
+<div class="velo" id="velo-chi" hidden>
+  <form class="finestra" id="form-chi" autocomplete="off" novalidate>
+    <h2>Verifica</h2>
+    <p class="sotto">Nome, cognome, classe e fila finiscono nel nome del file da consegnare.</p>
+    <label class="campo"><span>Nome</span><input id="f-nome" maxlength="40"></label>
+    <label class="campo"><span>Cognome</span><input id="f-cognome" maxlength="40"></label>
+    <div class="campo"><span>Classe</span><div class="scelta" id="f-classi"></div></div>
+    <div class="campo"><span>Fila</span><div class="scelta" id="f-file"></div></div>
+    <div class="campo"><span>File della verifica (.ipynb)</span>
+      <div class="scegli-file" id="zona-file"><button type="button" id="b-scegli-file">Scegli il file</button><span class="nome" id="file-scelto">oppure trascinarlo qui</span></div>
+    </div>
+    <div class="errore-form" id="errore-chi"></div>
+    <button class="grande" type="submit">Comincia</button>
+    <div class="piccolo">Il lavoro si salva con il pulsante <b>Salva</b> (dischetto blu in alto). Ogni salvataggio viene registrato nel file con data e ora. <button type="button" class="link" id="b-senza-file">Comincia senza file</button></div>
+  </form>
+</div>
+
+<!-- Finestra generica di domanda -->
+<div class="velo" id="velo-domanda" hidden>
+  <div class="finestra">
+    <h2 id="d-titolo"></h2>
+    <div id="d-testo" style="font-size:14.5px"></div>
+    <div class="scelte" id="d-scelte"></div>
+  </div>
+</div>
+
+<!-- Aiuto -->
+<div class="velo" id="velo-aiuto" hidden>
+  <div class="finestra" style="width:min(580px,100%)">
+    <h2>Come si usa</h2>
+    <table class="tasti">
+      <tr><td><kbd>Maiusc</kbd> + <kbd>Invio</kbd></td><td>esegue la cella e passa alla successiva</td></tr>
+      <tr><td><kbd>Ctrl</kbd> + <kbd>Invio</kbd></td><td>esegue la cella e resta lì</td></tr>
+      <tr><td><kbd>Alt</kbd> + <kbd>Invio</kbd></td><td>esegue e aggiunge una cella sotto</td></tr>
+      <tr><td><kbd>Ctrl</kbd> + <kbd>F9</kbd></td><td>esegue tutte le celle</td></tr>
+      <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd></td><td>salva il file</td></tr>
+      <tr><td><kbd>Tab</kbd> / <kbd>Maiusc</kbd> + <kbd>Tab</kbd></td><td>sposta la riga a destra / a sinistra di 4 spazi</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>esce dalla cella; poi <kbd>A</kbd> cella sopra, <kbd>B</kbd> cella sotto, <kbd>D</kbd><kbd>D</kbd> cancella, <kbd>M</kbd> testo, <kbd>Y</kbd> codice</td></tr>
+      <tr><td>Doppio clic</td><td>su una cella di testo per modificarla</td></tr>
+    </table>
+    <div id="aiuto-libero">
+      <p style="font-size:14px">Dal telefono: il pulsante tondo a sinistra della cella la esegue; i pulsanti <b>+ Codice</b> e <b>+ Testo</b> tra una cella e l'altra ne aggiungono una.</p>
+      <p style="font-size:14px">I file di dati (csv, xlsx) si caricano con <b>Carica dati</b> o trascinandoli sulla pagina, e si leggono con <code>pd.read_csv("nome.csv")</code>. I grafici si fanno con matplotlib o con <code>df.plot(...)</code>, come in Colab. Anche <code>files.upload()</code> di Colab funziona.</p>
+      <p style="font-size:14px">Se una cella non finisce più (un ciclo infinito), dopo 30 secondi viene fermata. <b>Riavvia</b> cancella tutte le variabili: poi bisogna rieseguire le celle dall'alto.</p>
+      <p style="font-size:14px"><button type="button" class="link" id="b-esempio">Aprire il quaderno di esempio</button></p>
+    </div>
+    <p style="font-size:13px;color:var(--grigio)">Python 3.13 con pandas e matplotlib (Pyodide), tutto servito da questo sito. Il codice gira su questo dispositivo e nessun dato viene inviato. Il lavoro resta nel browser finché non si salva il file. <span id="versione"></span> · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Termini</a></p>
+    <div class="scelte"><button class="primario" id="b-chiudi-aiuto">Ho capito</button></div>
+  </div>
+</div>
+
+<div class="trascina" id="trascina" hidden>Rilasciare qui il file .ipynb o i dati</div>
+</body>
+</html>

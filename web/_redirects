@@ -1,0 +1,3 @@
+# /verifica apre la stessa pagina in modalità verifica (la modalità la sceglie tema.js dal percorso)
+/verifica       /index.html   200
+/verifica/      /index.html   200

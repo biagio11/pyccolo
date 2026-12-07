@@ -1,0 +1,6 @@
+# Pyodide is downloaded by tool/fetch-pyodide.mjs (about 29 MB)
+/web/pyodide/
+.netlify/
+node_modules/
+*.log
+.DS_Store

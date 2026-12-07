@@ -1,0 +1,5 @@
+# Pyccolo on Netlify. Security and cache headers live in web/_headers,
+# the /verifica rewrite in web/_redirects.
+[build]
+  command = "node tool/fetch-pyodide.mjs"
+  publish = "web"
