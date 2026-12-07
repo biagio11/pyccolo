@@ -6,7 +6,7 @@
     vengono sempre presi dalla memoria del browser, anche senza internet.
   - Le pagine del sito: prima si chiede la versione nuova, se la rete non c'è si usa la copia.
 */
-const PYTHON = 'pyccolo-python-v1';
+const PYTHON = 'pyccolo-python-v1';   // se cambia nome, cambiarlo anche in app.js
 const SITO = 'pyccolo-sito-v1';
 
 // Impronte SHA-256 dei file di Pyodide 0.29.5 (uguali a quelli di github.com/pyodide/pyodide):
@@ -46,16 +46,18 @@ async function daMemoria(u) {
   const c = await cache.match(chiave);
   if (c) return c;
   // anche per i <script> si chiede una risposta CORS, così si può tenere in memoria senza sprechi
-  let risp = await fetch(chiave, { mode: u.origin === self.location.origin ? 'same-origin' : 'cors', credentials: 'omit' });
+  const risp = await fetch(chiave, { mode: u.origin === self.location.origin ? 'same-origin' : 'cors', credentials: 'omit' });
+  if (!risp.ok) return risp;
+  // il file si legge una volta sola, poi una copia va in memoria e una alla pagina
+  const buf = await risp.arrayBuffer();
   const m = u.origin !== self.location.origin && u.pathname.match(CDN);
-  if (risp.ok && m && IMPRONTE[m[1]]) {
-    const buf = await risp.arrayBuffer();
+  if (m && IMPRONTE[m[1]]) {
     const h = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))));
     if (h !== IMPRONTE[m[1]]) return new Response('file alterato: ' + m[1], { status: 502, statusText: 'Impronta diversa' });
-    risp = new Response(buf, { status: 200, headers: risp.headers });
   }
-  if (risp.ok) cache.put(chiave, risp.clone()).catch(() => { });
-  return risp;
+  const intestazioni = { 'Content-Type': risp.headers.get('Content-Type') || 'application/octet-stream' };
+  await cache.put(chiave, new Response(buf, { headers: intestazioni })).catch(() => { });
+  return new Response(buf, { status: 200, headers: intestazioni });
 }
 
 async function primaLaRete(r) {
